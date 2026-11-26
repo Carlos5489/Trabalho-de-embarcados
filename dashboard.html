@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101923">
+  <title>Controle PD · Motor CC</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Controle PD">
+        <span class="brand-mark" aria-hidden="true">PD</span>
+        <span>Sistemas embarcados <span class="brand-separator">/</span> Grupo 2 - 2026.2</span>
+      </a>
+      <div class="connection" id="connection" role="status" aria-live="polite">
+        <span class="connection-dot" aria-hidden="true"></span>
+        <span id="connection-text">Conectando ao ESP32…</span>
+      </div>
+    </header>
+
+    <section class="intro">
+      <div>
+        <p class="eyebrow">SISTEMAS EMBARCADOS <span>·</span> AMOSTRAGEM 1 ms</p>
+        <h1>Controle PD digital</h1>
+        <p class="intro-copy">Acompanhe a velocidade do motor e ajuste os parâmetros do controlador em tempo real.</p>
+      </div>
+      <div class="controller-state" id="controller-state">
+        <span class="state-indicator" aria-hidden="true"></span>
+        <span id="controller-state-text">Aguardando conexão</span>
+      </div>
+    </section>
+
+    <section class="metrics" aria-label="Telemetria do motor">
+      <article class="metric-card">
+        <div class="metric-heading"><span>Velocidade</span><span class="metric-symbol">ω</span></div>
+        <div class="metric-value"><span id="omega-value">—</span><span class="metric-unit">rad/s</span></div>
+        <div class="metric-foot">medida pelo encoder</div>
+      </article>
+      <article class="metric-card">
+        <div class="metric-heading"><span>Rotação</span><span class="metric-symbol">RPM</span></div>
+        <div class="metric-value"><span id="rpm-value">—</span><span class="metric-unit">rpm</span></div>
+        <div class="metric-foot">velocidade do eixo</div>
+      </article>
+      <article class="metric-card">
+        <div class="metric-heading"><span>Erro</span><span class="metric-symbol">e(t)</span></div>
+        <div class="metric-value"><span id="error-value">—</span><span class="metric-unit">rad/s</span></div>
+        <div class="metric-foot">referência − velocidade</div>
+      </article>
+      <article class="metric-card">
+        <div class="metric-heading"><span>Saída de controle</span><span class="metric-symbol">PWM</span></div>
+        <div class="metric-value"><span id="pwm-value">—</span><span class="metric-unit">/ 255</span></div>
+        <div class="metric-foot">sinal aplicado ao motor</div>
+      </article>
+    </section>
+
+    <div class="workspace">
+      <section class="panel chart-panel" aria-labelledby="chart-title">
+        <div class="panel-heading chart-heading">
+          <div>
+            <p class="eyebrow">RESPOSTA AO DEGRAU</p>
+            <h2 id="chart-title">Velocidade do motor</h2>
+          </div>
+          <label class="chart-window">Janela
+            <select id="history-window" aria-label="Janela de tempo do gráfico">
+              <option value="10">10 s</option>
+              <option value="30" selected>30 s</option>
+              <option value="60">60 s</option>
+            </select>
+          </label>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="response-chart" role="img" aria-label="Gráfico em tempo real da referência e da velocidade medida"></canvas>
+          <div class="chart-empty" id="chart-empty">Os dados aparecerão aqui após a conexão com o ESP32.</div>
+        </div>
+        <div class="chart-legend">
+          <span><i class="legend-line legend-reference"></i>Referência</span>
+          <span><i class="legend-line legend-measured"></i>Velocidade medida</span>
+          <span class="chart-sample" id="sample-info">Período de amostragem: 1 ms</span>
+        </div>
+      </section>
+
+      <aside class="panel controls-panel" aria-labelledby="controls-title">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">AJUSTES</p>
+            <h2 id="controls-title">Parâmetros do controle</h2>
+          </div>
+        </div>
+
+        <form id="parameters-form">
+          <label class="field" for="kp-input">
+            <span>Ganho proporcional <span class="field-symbol">Kp</span></span>
+            <input id="kp-input" name="kp" type="number" min="0" max="1000" step="any" value="0.2" required>
+          </label>
+          <label class="field" for="kd-input">
+            <span>Ganho derivativo <span class="field-symbol">Kd</span></span>
+            <input id="kd-input" name="kd" type="number" min="0" max="1000" step="any" value="0.005" required>
+          </label>
+          <label class="field" for="setpoint-input">
+            <span>Referência de velocidade</span>
+            <span class="input-with-unit">
+              <input id="setpoint-input" name="setpoint" type="number" min="0" max="1000" step="any" value="10" required>
+              <span>rad/s</span>
+            </span>
+          </label>
+          <button class="button button-secondary button-full" id="apply-button" type="submit">Aplicar parâmetros</button>
+        </form>
+
+        <div class="divider"></div>
+        <div class="run-controls">
+          <button class="button button-primary" id="start-button" type="button">
+            <span aria-hidden="true">▶</span> Executar
+          </button>
+          <button class="button button-stop" id="stop-button" type="button">
+            <span aria-hidden="true">■</span> Parar
+          </button>
+        </div>
+        <p class="control-note">A referência é aplicada como degrau ao iniciar ou ao atualizar o valor.</p>
+
+        <details class="connection-settings">
+          <summary>Conexão do ESP32</summary>
+          <form id="connection-form">
+            <label class="field" for="api-url">
+              <span>Endereço da API</span>
+              <input id="api-url" name="apiUrl" type="url" inputmode="url" placeholder="http://192.168.4.1" required>
+            </label>
+            <button class="button button-secondary button-full" type="submit">Conectar</button>
+          </form>
+        </details>
+        <p class="feedback" id="feedback" role="status" aria-live="polite"></p>
+      </aside>
+    </div>
+    <footer>Controlador PD em posição absoluta <span>·</span> ESP32 + encoder incremental</footer>
+  </main>
+</body>
+</html>

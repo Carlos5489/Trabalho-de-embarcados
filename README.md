@@ -30,10 +30,19 @@ os dados em tempo real em uma aplicação web de dashboard via Wi-Fi com:
 
 ```
 ├── README.md
+├── dashboard.html
+├── dashboard.css
+├── dashboard.js
 └── Trabalho_sistemas_embarcados_teste.ino
 ```
 
 ## 🛠️ Como rodar
+
+1. Grave `Trabalho_sistemas_embarcados_teste.ino` no ESP32. O firmware cria o ponto de acesso Wi-Fi `Controle-PD-ESP32` com a senha `pdcontrole`; a API fica disponível em `http://192.168.4.1`.
+2. Conecte o computador ou celular a esse Wi-Fi. Para abrir a interface no computador, sirva os arquivos desta pasta com uma extensão como **Live Server** do VS Code ou execute `python -m http.server 8000` nesta pasta e acesse `http://localhost:8000/dashboard.html`.
+3. O dashboard conecta automaticamente à API em `http://192.168.4.1`. Se necessário, ajuste o endereço em **Conexão do ESP32**.
+
+O dashboard e a API comunicam-se pela rede Wi-Fi. O servidor de arquivos pode ser executado no mesmo computador conectado ao ponto de acesso. A API oferece `GET /api/status` e `POST /api/config` e `POST /api/control` (campos de formulário), com telemetria atualizada pelo controlador a cada 1 ms.
 
 ## 👥 Colaboradores
 
