@@ -1,11 +1,13 @@
 "use strict";
 
 (() => {
-  const POLL_INTERVAL_MS = 200;
+  const STATUS_TIMEOUT_MS = 5000;
   const MAX_HISTORY_MS = 60000;
   const history = [];
-  let apiBase = localStorage.getItem("pd-api-url") || "http://192.168.4.1";
-  let requestInProgress = false;
+  let brokerUrl = localStorage.getItem("pd-mqtt-url") || "wss://test.mosquitto.org:8081";
+  let topicPrefix = localStorage.getItem("pd-mqtt-topic-prefix") || "trabalho-embarcados/pd";
+  let mqttClient = null;
+  let lastStatusAt = 0;
 
   const elements = {
     connection: document.getElementById("connection"),
@@ -22,6 +24,7 @@
     parametersForm: document.getElementById("parameters-form"),
     connectionForm: document.getElementById("connection-form"),
     apiUrl: document.getElementById("api-url"),
+    topicPrefix: document.getElementById("topic-prefix"),
     applyButton: document.getElementById("apply-button"),
     startButton: document.getElementById("start-button"),
     stopButton: document.getElementById("stop-button"),
@@ -32,11 +35,24 @@
     sampleInfo: document.getElementById("sample-info")
   };
 
-  elements.apiUrl.value = apiBase;
+  elements.apiUrl.value = brokerUrl;
+  elements.topicPrefix.value = topicPrefix;
 
   function setFeedback(message, isSuccess) {
     elements.feedback.textContent = message;
     elements.feedback.classList.toggle("is-success", Boolean(isSuccess));
+  }
+
+  function topicStatus() {
+    return `${topicPrefix}/status`;
+  }
+
+  function topicConfig() {
+    return `${topicPrefix}/cmd/config`;
+  }
+
+  function topicControl() {
+    return `${topicPrefix}/cmd/control`;
   }
 
   function setConnectionState(state, message) {
@@ -55,34 +71,6 @@
       minimumFractionDigits: digits,
       maximumFractionDigits: digits
     });
-  }
-
-  function currentApiUrl(path) {
-    return `${apiBase}${path}`;
-  }
-
-  async function request(path, options) {
-    let response;
-    try {
-      response = await fetch(currentApiUrl(path), {
-        ...options,
-        cache: "no-store",
-        signal: AbortSignal.timeout(2500)
-      });
-    } catch (error) {
-      throw new Error("Não foi possível acessar o ESP32. Verifique o Wi-Fi e o endereço da API.");
-    }
-
-    let data;
-    try {
-      data = await response.json();
-    } catch (error) {
-      throw new Error("O ESP32 respondeu com dados inválidos.");
-    }
-    if (!response.ok) {
-      throw new Error(data.error || `Falha na comunicação (HTTP ${response.status}).`);
-    }
-    return data;
   }
 
   function renderStatus(status) {
@@ -111,6 +99,70 @@
     while (history.length && now - history[0].time > MAX_HISTORY_MS) history.shift();
     elements.chartEmpty.classList.add("is-hidden");
     drawChart();
+  }
+
+  function publish(topic, payload) {
+    if (!mqttClient || !mqttClient.connected) {
+      throw new Error("Sem conexão MQTT com o ESP32.");
+    }
+    mqttClient.publish(topic, JSON.stringify(payload), { qos: 1 });
+  }
+
+  function connectMqtt() {
+    if (mqttClient) {
+      mqttClient.end(true);
+      mqttClient = null;
+    }
+
+    setConnectionState("connecting", "Conectando ao broker MQTT…");
+    mqttClient = mqtt.connect(brokerUrl, {
+      clean: true,
+      reconnectPeriod: 2000,
+      connectTimeout: 4000,
+      clientId: `dashboard-pd-${Math.random().toString(16).slice(2, 10)}`
+    });
+
+    mqttClient.on("connect", () => {
+      mqttClient.subscribe(topicStatus(), { qos: 1 }, (error) => {
+        if (error) {
+          setFeedback("Conectado ao broker, mas sem assinatura no tópico de status.", false);
+          return;
+        }
+        setConnectionState("connected", "MQTT conectado");
+        setFeedback("Conexão MQTT estabelecida.", true);
+      });
+    });
+
+    mqttClient.on("message", (topic, payloadBytes) => {
+      if (topic !== topicStatus()) return;
+      let status;
+      try {
+        status = JSON.parse(payloadBytes.toString());
+      } catch (error) {
+        setFeedback("Mensagem MQTT inválida recebida do ESP32.", false);
+        return;
+      }
+
+      try {
+        renderStatus(status);
+        lastStatusAt = Date.now();
+      } catch (error) {
+        setFeedback(error.message, false);
+      }
+    });
+
+    mqttClient.on("reconnect", () => {
+      setConnectionState("connecting", "Reconectando ao broker MQTT…");
+    });
+
+    mqttClient.on("close", () => {
+      setConnectionState("error", "MQTT desconectado");
+    });
+
+    mqttClient.on("error", (error) => {
+      setConnectionState("error", "Falha na conexão MQTT");
+      setFeedback(error.message || "Erro de conexão MQTT.", false);
+    });
   }
 
   function drawChart() {
@@ -187,40 +239,18 @@
     context.setLineDash([]);
   }
 
-  async function poll() {
-    if (!requestInProgress) {
-      requestInProgress = true;
-      try {
-        const status = await request("/api/status");
-        renderStatus(status);
-        setConnectionState("connected", "ESP32 conectado");
-      } catch (error) {
-        setConnectionState("error", "ESP32 desconectado");
-        setFeedback(error.message, false);
-      } finally {
-        requestInProgress = false;
-      }
-    }
-    window.setTimeout(poll, POLL_INTERVAL_MS);
-  }
-
   async function submitParameters(event) {
     event.preventDefault();
     if (!elements.parametersForm.reportValidity()) return;
 
-    const formData = new FormData(elements.parametersForm);
-    const body = new URLSearchParams();
-    for (const [key, value] of formData.entries()) body.set(key, String(value));
-
     elements.applyButton.disabled = true;
     try {
-      const result = await request("/api/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body
+      publish(topicConfig(), {
+        kp: Number(elements.kp.value),
+        kd: Number(elements.kd.value),
+        setpoint: Number(elements.setpoint.value)
       });
-      if (result.status) renderStatus(result.status);
-      setFeedback("Parâmetros aplicados com sucesso.", true);
+      setFeedback("Parâmetros enviados via MQTT.", true);
     } catch (error) {
       setFeedback(error.message, false);
     } finally {
@@ -232,14 +262,8 @@
     elements.startButton.disabled = running;
     elements.stopButton.disabled = !running;
     try {
-      const body = new URLSearchParams({ running: running ? "1" : "0" });
-      const result = await request("/api/control", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body
-      });
-      if (result.status) renderStatus(result.status);
-      setFeedback(running ? "Controlador iniciado." : "Motor parado.", true);
+      publish(topicControl(), { running: Boolean(running) });
+      setFeedback(running ? "Comando de início enviado." : "Comando de parada enviado.", true);
     } catch (error) {
       setFeedback(error.message, false);
     } finally {
@@ -258,19 +282,32 @@
     if (!elements.connectionForm.reportValidity()) return;
     try {
       const parsed = new URL(elements.apiUrl.value.trim());
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        throw new Error("Use um endereço HTTP ou HTTPS.");
+      if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+        throw new Error("Use um endereço MQTT por WebSocket (ws:// ou wss://).");
       }
-      apiBase = parsed.origin;
-      localStorage.setItem("pd-api-url", apiBase);
+      const prefix = elements.topicPrefix.value.trim().replace(/\/+$/g, "");
+      if (!prefix) {
+        throw new Error("Informe um prefixo de tópicos válido.");
+      }
+
+      brokerUrl = `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/$/, "");
+      topicPrefix = prefix;
+      localStorage.setItem("pd-mqtt-url", brokerUrl);
+      localStorage.setItem("pd-mqtt-topic-prefix", topicPrefix);
       history.length = 0;
       elements.chartEmpty.classList.remove("is-hidden");
-      setConnectionState("connecting", "Conectando ao ESP32…");
-      setFeedback("Endereço atualizado. Tentando conectar…", true);
+      connectMqtt();
     } catch (error) {
-      setFeedback(error.message || "Endereço da API inválido.", false);
+      setFeedback(error.message || "Configuração MQTT inválida.", false);
     }
   });
 
-  poll();
+  window.setInterval(() => {
+    if (!lastStatusAt) return;
+    if (Date.now() - lastStatusAt > STATUS_TIMEOUT_MS) {
+      setConnectionState("error", "Sem telemetria do ESP32");
+    }
+  }, 1000);
+
+  connectMqtt();
 })();

@@ -3,7 +3,8 @@
 // ===============================================================
 
 #include <WiFi.h>
-#include <WebServer.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
 
 // Saturação do sinal de controle
 #define MIN_PWM 0
@@ -35,10 +36,23 @@ const int PINO_ENA = 27;
 const int PINO_IN1 = 26;
 const int PINO_ENCODER = 19;
 
-// A interface web acessa esta API ao conectar-se ao ponto de acesso do ESP32.
-const char *WIFI_SSID = "Controle-PD-ESP32";
-const char *WIFI_PASSWORD = "pdcontrole";
-WebServer server(80);
+// Configurações de rede e MQTT (ajuste antes de gravar no ESP32).
+const char *WIFI_SSID = "SEU_WIFI";
+const char *WIFI_PASSWORD = "SUA_SENHA_WIFI";
+
+const char *MQTT_BROKER = "test.mosquitto.org";
+const uint16_t MQTT_PORT = 1883;
+const char *MQTT_TOPIC_STATUS = "trabalho-embarcados/pd/status";
+const char *MQTT_TOPIC_CONFIG = "trabalho-embarcados/pd/cmd/config";
+const char *MQTT_TOPIC_CONTROL = "trabalho-embarcados/pd/cmd/control";
+
+WiFiClient wifiClient;
+PubSubClient mqttClient(wifiClient);
+char mqttClientId[32];
+unsigned long ultimo_status_mqtt = 0;
+unsigned long ultimo_reconnect_mqtt = 0;
+const unsigned long INTERVALO_STATUS_MQTT_MS = 200;
+const unsigned long INTERVALO_RECONNECT_MQTT_MS = 2000;
 portMUX_TYPE estadoMux = portMUX_INITIALIZER_UNLOCKED;
 
 // ==================================================================================================
@@ -49,18 +63,6 @@ unsigned long ultimo_print = 0;
 // ==================================================================================================
 // Saída serial (Isso vai sair depois. Está aqui apenas para fins de teste por meio da saída Serial)
 // ==================================================================================================
-
-void adicionarCabecalhosCors() {
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
-  server.sendHeader("Cache-Control", "no-store");
-}
-
-void responderJson(int codigo, const String &conteudo) {
-  adicionarCabecalhosCors();
-  server.send(codigo, "application/json", conteudo);
-}
 
 String statusJson() {
   char resposta[256];
@@ -101,95 +103,117 @@ String statusJson() {
   return String(resposta);
 }
 
-bool lerNumero(const String &nome, float &valor) {
-  if (!server.hasArg(nome)) return false;
-
-  String texto = server.arg(nome);
-  char *fim = nullptr;
-  double numero = strtod(texto.c_str(), &fim);
-  if (fim == texto.c_str() || *fim != '\0' || !isfinite(numero) ||
-      numero < 0.0 || numero > 1000.0) {
+bool numeroValido(const JsonVariantConst &valor) {
+  if (!valor.is<float>() && !valor.is<double>() && !valor.is<int>() && !valor.is<long>()) {
     return false;
   }
-
-  valor = (float)numero;
-  return true;
+  double numero = valor.as<double>();
+  return isfinite(numero) && numero >= 0.0 && numero <= 1000.0;
 }
 
-void configurarApi() {
-  server.on("/api/status", HTTP_GET, []() {
-    responderJson(200, statusJson());
-  });
+void publicarStatusMQTT() {
+  if (!mqttClient.connected()) return;
 
-  server.on("/api/status", HTTP_OPTIONS, []() {
-    adicionarCabecalhosCors();
-    server.send(204, "text/plain", "");
-  });
+  String payload = statusJson();
+  mqttClient.publish(MQTT_TOPIC_STATUS, payload.c_str(), true);
+}
 
-  server.on("/api/config", HTTP_POST, []() {
-    float kpRecebido;
-    float kdRecebido;
-    float referenciaRecebida;
-    if (!lerNumero("kp", kpRecebido) ||
-        !lerNumero("kd", kdRecebido) ||
-        !lerNumero("setpoint", referenciaRecebida)) {
-      responderJson(400, "{\"error\":\"Informe Kp, Kd e referência como números entre 0 e 1000.\"}");
+void aplicarRunning(bool novoEstado) {
+  portENTER_CRITICAL(&estadoMux);
+  executar = novoEstado;
+  if (!executar) {
+    sinal_saida = 0;
+  }
+  erro_antes = velocidade_ref - velocidade_ang;
+  portEXIT_CRITICAL(&estadoMux);
+}
+
+void processarMensagemMQTT(char *topic, byte *payload, unsigned int length) {
+  StaticJsonDocument<256> documento;
+  DeserializationError erroJson = deserializeJson(documento, payload, length);
+  if (erroJson) {
+    Serial.print("Payload MQTT inválido em ");
+    Serial.println(topic);
+    return;
+  }
+
+  if (strcmp(topic, MQTT_TOPIC_CONFIG) == 0) {
+    JsonVariantConst kpJson = documento["kp"];
+    JsonVariantConst kdJson = documento["kd"];
+    JsonVariantConst refJson = documento["setpoint"];
+    if (!numeroValido(kpJson) || !numeroValido(kdJson) || !numeroValido(refJson)) {
+      Serial.println("Configuração MQTT inválida (kp/kd/setpoint).");
       return;
     }
 
+    float kpRecebido = (float)kpJson.as<double>();
+    float kdRecebido = (float)kdJson.as<double>();
+    float referenciaRecebida = (float)refJson.as<double>();
     portENTER_CRITICAL(&estadoMux);
     KP = kpRecebido;
     KD = kdRecebido;
     velocidade_ref = referenciaRecebida;
+    erro_antes = velocidade_ref - velocidade_ang;
     portEXIT_CRITICAL(&estadoMux);
-    responderJson(200, "{\"ok\":true,\"status\":" + statusJson() + "}");
-  });
+    publicarStatusMQTT();
+    return;
+  }
 
-  server.on("/api/config", HTTP_OPTIONS, []() {
-    adicionarCabecalhosCors();
-    server.send(204, "text/plain", "");
-  });
-
-  server.on("/api/control", HTTP_POST, []() {
-    if (!server.hasArg("running") ||
-        (server.arg("running") != "0" && server.arg("running") != "1")) {
-      responderJson(400, "{\"error\":\"O campo running deve ser 0 ou 1.\"}");
+  if (strcmp(topic, MQTT_TOPIC_CONTROL) == 0) {
+    if (!documento.containsKey("running")) {
+      Serial.println("Comando MQTT sem campo running.");
       return;
     }
-
-    portENTER_CRITICAL(&estadoMux);
-    executar = server.arg("running") == "1";
-    if (executar) {
-      erro_antes = velocidade_ref - velocidade_ang;
-    } else {
-      sinal_saida = 0;
-      erro_antes = velocidade_ref - velocidade_ang;
-    }
-    portEXIT_CRITICAL(&estadoMux);
-    responderJson(200, "{\"ok\":true,\"status\":" + statusJson() + "}");
-  });
-
-  server.on("/api/control", HTTP_OPTIONS, []() {
-    adicionarCabecalhosCors();
-    server.send(204, "text/plain", "");
-  });
-
-  server.onNotFound([]() {
-    if (server.method() == HTTP_OPTIONS) {
-      adicionarCabecalhosCors();
-      server.send(204, "text/plain", "");
-      return;
-    }
-    responderJson(404, "{\"error\":\"Rota não encontrada.\"}");
-  });
-
-  server.begin();
+    bool running = documento["running"].as<bool>();
+    aplicarRunning(running);
+    publicarStatusMQTT();
+  }
 }
 
-void tarefaServidor(void *parametro) {
-  for (;;) {
-    server.handleClient();
-    vTaskDelay(pdMS_TO_TICKS(1));
+void conectarWiFi() {
+  if (WiFi.status() == WL_CONNECTED) return;
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.print("Conectando ao Wi-Fi");
+
+  uint8_t tentativas = 0;
+  while (WiFi.status() != WL_CONNECTED && tentativas < 30) {
+    delay(500);
+    Serial.print(".");
+    tentativas++;
+  }
+  Serial.println();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("Wi-Fi conectado. IP: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("Falha ao conectar no Wi-Fi.");
+  }
+}
+
+void conectarMQTT() {
+  if (mqttClient.connected()) return;
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  unsigned long agora = millis();
+  if ((agora - ultimo_reconnect_mqtt) < INTERVALO_RECONNECT_MQTT_MS) return;
+  ultimo_reconnect_mqtt = agora;
+
+  Serial.print("Conectando ao broker MQTT ");
+  Serial.print(MQTT_BROKER);
+  Serial.print(":");
+  Serial.println(MQTT_PORT);
+
+  if (mqttClient.connect(mqttClientId)) {
+    Serial.println("MQTT conectado.");
+    mqttClient.subscribe(MQTT_TOPIC_CONFIG, 1);
+    mqttClient.subscribe(MQTT_TOPIC_CONTROL, 1);
+    publicarStatusMQTT();
+  } else {
+    Serial.print("Falha MQTT. rc=");
+    Serial.println(mqttClient.state());
   }
 }
 
@@ -220,15 +244,12 @@ void setup() {
   //Inicializacao do monitor serial
   Serial.begin(115200);
   Serial.println("Monitoramento do RPM e velocidade angular");
-  WiFi.mode(WIFI_AP);
-  if (!WiFi.softAP(WIFI_SSID, WIFI_PASSWORD)) {
-    Serial.println("Falha ao iniciar o ponto de acesso Wi-Fi.");
-  } else {
-    Serial.print("Wi-Fi: ");
-    Serial.println(WIFI_SSID);
-    Serial.print("Endereço da API: http://");
-    Serial.println(WiFi.softAPIP());
-  }
+  conectarWiFi();
+  snprintf(mqttClientId, sizeof(mqttClientId), "esp32-pd-%08lx", (unsigned long)ESP.getEfuseMac());
+  mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
+  mqttClient.setBufferSize(512);
+  mqttClient.setCallback(processarMensagemMQTT);
+  conectarMQTT();
   // ==================================================================================================
   // Saída serial (Isso vai sair depois. Está aqui apenas para fins de teste por meio da saída Serial)
   // ==================================================================================================
@@ -245,11 +266,6 @@ void setup() {
   // Inicializa a interrupção com o pino do encoder para contar o pulso a cada borda de subida
   attachInterrupt(digitalPinToInterrupt(PINO_ENCODER), contador, RISING);
 
-  configurarApi();
-  if (xTaskCreatePinnedToCore(tarefaServidor, "servidor-web", 6144, nullptr, 1, nullptr, 0) != pdPASS) {
-    Serial.println("Falha ao iniciar a tarefa do servidor web.");
-  }
-
   // ==================================================================================================
   // Saída serial (Isso vai sair depois. Está aqui apenas para fins de teste por meio da saída Serial)
   // ==================================================================================================
@@ -261,6 +277,12 @@ void setup() {
 }
 
 void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    conectarWiFi();
+  }
+  conectarMQTT();
+  mqttClient.loop();
+
   uint32_t agora = micros();
 
   if ((uint32_t)(agora - ultima_amostragem) >= 1000) { // Executa o controle a cada 1 ms
@@ -340,6 +362,11 @@ void loop() {
                   frequencia_atual,
                   erro_atual,
                   (unsigned long)pwm_atual);
+  }
+
+  if (mqttClient.connected() && (agora_ms - ultimo_status_mqtt >= INTERVALO_STATUS_MQTT_MS)) {
+    ultimo_status_mqtt = agora_ms;
+    publicarStatusMQTT();
   }
   // ==================================================================================================
   // Saída serial (Isso vai sair depois. Está aqui apenas para fins de teste por meio da saída Serial)

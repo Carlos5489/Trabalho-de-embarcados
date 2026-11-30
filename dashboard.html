@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#101923">
   <title>Controle PD · Motor CC</title>
   <link rel="stylesheet" href="dashboard.css">
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <script src="dashboard.js" defer></script>
 </head>
 <body>
@@ -121,11 +122,15 @@
         <p class="control-note">A referência é aplicada como degrau ao iniciar ou ao atualizar o valor.</p>
 
         <details class="connection-settings">
-          <summary>Conexão do ESP32</summary>
+          <summary>Conexão MQTT</summary>
           <form id="connection-form">
             <label class="field" for="api-url">
-              <span>Endereço da API</span>
-              <input id="api-url" name="apiUrl" type="url" inputmode="url" placeholder="http://192.168.4.1" required>
+              <span>Broker MQTT (WebSocket)</span>
+              <input id="api-url" name="apiUrl" type="url" inputmode="url" placeholder="wss://test.mosquitto.org:8081" required>
+            </label>
+            <label class="field" for="topic-prefix">
+              <span>Prefixo dos tópicos</span>
+              <input id="topic-prefix" name="topicPrefix" type="text" placeholder="trabalho-embarcados/pd" required>
             </label>
             <button class="button button-secondary button-full" type="submit">Conectar</button>
           </form>

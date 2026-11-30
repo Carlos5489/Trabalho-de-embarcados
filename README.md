@@ -38,11 +38,20 @@ os dados em tempo real em uma aplicação web de dashboard via Wi-Fi com:
 
 ## 🛠️ Como rodar
 
-1. Grave `Trabalho_sistemas_embarcados_teste.ino` no ESP32. O firmware cria o ponto de acesso Wi-Fi `Controle-PD-ESP32` com a senha `pdcontrole`; a API fica disponível em `http://192.168.4.1`.
-2. Conecte o computador ou celular a esse Wi-Fi. Para abrir a interface no computador, sirva os arquivos desta pasta com uma extensão como **Live Server** do VS Code ou execute `python -m http.server 8000` nesta pasta e acesse `http://localhost:8000/dashboard.html`.
-3. O dashboard conecta automaticamente à API em `http://192.168.4.1`. Se necessário, ajuste o endereço em **Conexão do ESP32**.
+1. No Arduino IDE, instale as bibliotecas **PubSubClient** e **ArduinoJson**.
+2. Em `Trabalho_sistemas_embarcados_teste.ino`, configure `WIFI_SSID` e `WIFI_PASSWORD` com sua rede Wi-Fi.
+3. (Opcional) Ajuste broker e tópicos no firmware (`MQTT_BROKER`, `MQTT_PORT`, `MQTT_TOPIC_*`).
+4. Grave `Trabalho_sistemas_embarcados_teste.ino` no ESP32.
+5. Para abrir a interface no computador, sirva os arquivos desta pasta com uma extensão como **Live Server** do VS Code ou execute `python -m http.server 8000` nesta pasta e acesse `http://localhost:8000/dashboard.html`.
+6. No dashboard, em **Conexão MQTT**, use o broker WebSocket e o mesmo prefixo de tópicos do firmware. Padrão:
+	- Broker WebSocket: `wss://test.mosquitto.org:8081`
+	- Prefixo: `trabalho-embarcados/pd`
 
-O dashboard e a API comunicam-se pela rede Wi-Fi. O servidor de arquivos pode ser executado no mesmo computador conectado ao ponto de acesso. A API oferece `GET /api/status` e `POST /api/config` e `POST /api/control` (campos de formulário), com telemetria atualizada pelo controlador a cada 1 ms.
+### Tópicos MQTT
+
+- `trabalho-embarcados/pd/status` (ESP32 publica telemetria em JSON)
+- `trabalho-embarcados/pd/cmd/config` (dashboard publica `{kp, kd, setpoint}`)
+- `trabalho-embarcados/pd/cmd/control` (dashboard publica `{running: true|false}`)
 
 ## 👥 Colaboradores
 
