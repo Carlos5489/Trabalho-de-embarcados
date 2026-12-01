@@ -59,3 +59,5 @@ os dados em tempo real em uma aplicação web de dashboard via Wi-Fi com:
 [![GitHub](https://img.shields.io/badge/GitHub-Paulo_Chagas-blue?logo=github)](https://github.com/pv-Chagas)
 [![GitHub](https://img.shields.io/badge/GitHub-Igor_Barros-blue?logo=github)](https://github.com/ibgrilo)
 [![GitHub](https://img.shields.io/badge/GitHub-Rayara_Vitória-blue?logo=github)](https://github.com/Rayara21)
+[![GitHub](https://img.shields.io/badge/GitHub-Maria-Tereza-blue?logo=github)](https://github.com/MariatAlbuquerque)
+
